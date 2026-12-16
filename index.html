@@ -1,0 +1,1664 @@
+<!DOCTYPE html>
+<html class="dark" lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"/>
+<title>PLC Lab Studio</title>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="PLC Lab"/>
+<meta name="theme-color" content="#0b1326"/>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'class',
+    theme: {
+      extend: {
+        colors: {
+          brand: { cyan: '#06b6d4', dark: '#0b1326', card: '#131b2e', border: '#1e293b' }
+        }
+      }
+    }
+  }
+</script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; background: #060e20; }
+  .touch-btn { touch-action: manipulation; user-select: none; transition: all 0.15s ease; }
+  .touch-btn:active { transform: scale(0.96); }
+  .option-selected { border-color: rgba(6,182,212,0.65)!important; background: rgba(6,182,212,0.12)!important; box-shadow: 0 0 0 1px rgba(6,182,212,0.15); }
+  .led-on { background: #10b981; box-shadow: 0 0 10px rgba(16,185,129,0.7); }
+  .led-amber { background: #f59e0b; box-shadow: 0 0 10px rgba(245,158,11,0.7); }
+  .led-off { background: #334155; }
+  .belt-on {
+    background-image: repeating-linear-gradient(90deg, #334155 0px, #334155 12px, #1e293b 12px, #1e293b 24px);
+    background-size: 48px 100%;
+    animation: belt-move 0.9s linear infinite;
+  }
+  @keyframes belt-move { from { background-position: 0 0; } to { background-position: 48px 0; } }
+  .pump-on { animation: pump 0.55s ease-in-out infinite alternate; }
+  @keyframes pump { from { transform: scale(1); } to { transform: scale(1.06); } }
+  .rung-selected { border-color: rgba(6,182,212,0.55)!important; box-shadow: 0 0 0 1px rgba(6,182,212,0.12); }
+  ::-webkit-scrollbar { width: 3px; height: 3px; }
+  ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
+</style>
+</head>
+<body class="bg-[#060e20] text-slate-100 min-h-screen flex flex-col select-none">
+
+<div id="app" class="flex-1 flex flex-col max-w-lg mx-auto w-full min-h-screen"></div>
+
+<script>
+// ================== STATE ==================
+let hasOnboarded = localStorage.getItem('plcLabOnboarded') === 'true';
+let aiProfile = localStorage.getItem('plcProfile') || 'profesional';
+let preferredSystem = localStorage.getItem('plcSystem') || null;
+let currentTab = localStorage.getItem('plcStartTab') || 'logic';
+let currentPlan = localStorage.getItem('plcPlan') || 'estudiante';
+let credits = parseInt(localStorage.getItem('plcCredits') || '50', 10);
+
+let showProfileScreen = false;
+let showSectionScreen = false;
+let showPlansScreen = false;
+let isRun = true;
+
+let tempProfile = aiProfile;
+let tempSystem = preferredSystem;
+let tempSection = currentTab;
+
+let selectedRungId = 1;
+let nextRungId = 3;
+let rungs = [
+  { id: 1, comment: 'Marcha/Paro', elements: [
+    { type: 'NO', addr: '%I0.0', label: 'START', active: false },
+    { type: 'NC', addr: '%I0.1', label: 'STOP', active: true },
+    { type: 'coil', addr: '%Q0.0', label: 'BOMBA', active: false }
+  ]}
+];
+
+const processState = { start: false, stop: true, sensor: false, levelLow: true, pump: false, belt: false, alarm: false };
+let completedLessons = JSON.parse(localStorage.getItem('plcLessons') || '[]');
+let lastCorrectedCode = '';
+let libraryViewId = null;
+let libraryViewKind = null;
+
+const systemNames = { wincc: 'WinCC', factorytalk: 'FactoryTalk', ignition: 'Ignition', opcua: 'OPC UA' };
+const planNames = { estudiante: 'Estudiante', profesional: 'Profesional', empresa: 'Grandes Cuentas' };
+
+// ================== RENDER ==================
+function render() {
+  const app = document.getElementById('app');
+  if (!hasOnboarded) { app.innerHTML = renderOnboarding(); return; }
+  if (showPlansScreen) { app.innerHTML = renderPlansScreen(); return; }
+  if (showProfileScreen) { app.innerHTML = renderProfileScreen(); return; }
+  if (showSectionScreen) { app.innerHTML = renderSectionScreen(); return; }
+
+  app.innerHTML = renderHeader() +
+    '<main class="flex-1 p-3 pb-24 overflow-y-auto space-y-3" id="mainContent"></main>' +
+    renderBottomNav();
+  renderContent();
+}
+
+function renderHeader() {
+  return (
+    '<header class="bg-[#0b1326]/95 backdrop-blur border-b border-slate-800/80 px-4 py-3 sticky top-0 z-30 flex items-center justify-between">' +
+      '<div class="flex items-center gap-2">' +
+        '<div class="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/40 flex items-center justify-center text-cyan-400 text-sm">⚡</div>' +
+        '<div>' +
+          '<h1 class="text-sm font-bold tracking-tight">PLC LAB</h1>' +
+          '<div class="text-[10px] text-slate-400 font-mono">' +
+            (aiProfile === 'estudiante' ? 'Estudiante' : 'Profesional') +
+            (preferredSystem ? ' · ' + systemNames[preferredSystem] : '') +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="flex items-center gap-2">' +
+        '<button onclick="openPlansScreen()" class="text-[10px] font-mono text-cyan-400 border border-cyan-500/30 px-2 py-0.5 rounded-full touch-btn">' + credits + ' Cr</button>' +
+        '<button onclick="toggleRun()" class="px-2.5 py-1 ' + (isRun ? 'bg-emerald-600' : 'bg-rose-600') + ' text-white rounded-lg text-[11px] font-mono font-bold touch-btn">' + (isRun ? 'RUN' : 'STOP') + '</button>' +
+        '<button onclick="goToSectionScreen()" class="text-[11px] text-cyan-400 font-mono touch-btn px-2.5 py-1 border border-cyan-500/30 rounded-lg">Volver</button>' +
+      '</div>' +
+    '</header>'
+  );
+}
+
+function renderBottomNav() {
+  const tabs = [
+    { id: 'logic', icon: '⚡', label: 'Lógica' },
+    { id: 'process', icon: '🏭', label: 'Proceso' },
+    { id: 'ai', icon: '🤖', label: 'IA' },
+    { id: 'library', icon: '📚', label: 'Biblioteca' },
+    { id: 'projects', icon: '📁', label: 'Proyectos' }
+  ];
+  return (
+    '<nav class="bg-[#0b1326] border-t border-slate-800 px-1 py-2 fixed bottom-0 left-0 right-0 z-40 max-w-lg mx-auto flex items-center justify-around">' +
+      tabs.map(function(t) {
+        return (
+          '<button onclick="switchTab(\'' + t.id + '\')" class="flex flex-col items-center ' + (currentTab===t.id ? 'text-cyan-400' : 'text-slate-400') + ' touch-btn p-1 min-w-[56px]">' +
+            '<span class="text-base">' + t.icon + '</span>' +
+            '<span class="text-[10px] font-medium">' + t.label + '</span>' +
+          '</button>'
+        );
+      }).join('') +
+    '</nav>'
+  );
+}
+
+function switchTab(tab) { currentTab = tab; localStorage.setItem('plcStartTab', tab); render(); }
+function toggleRun() { isRun = !isRun; if (isRun) ensureTonTimer(); render(); }
+function goToSectionScreen() { tempSection = currentTab; showSectionScreen = true; showProfileScreen = false; showPlansScreen = false; render(); }
+
+// ================== PLANES ==================
+function openPlansScreen() { showPlansScreen = true; showProfileScreen = false; showSectionScreen = false; render(); }
+function closePlansScreen() { showPlansScreen = false; render(); }
+
+function renderPlansScreen() {
+  const plans = [
+    { id: 'estudiante', name: 'Estudiante', price: 'Gratis · 4,99 €/mes', creditsLabel: '50 créditos/mes', features: ['Biblioteca de aprendizaje', 'IA modo educativo', 'Editor Ladder + Proceso 2D', 'Proyectos locales', 'Ideal para estudiar'] },
+    { id: 'profesional', name: 'Profesional', price: '19,99 €/mes', creditsLabel: '300 créditos/mes', features: ['Todo lo del plan Estudiante', 'IA modernización y SCADA', 'Guías por sistema', 'Importar y corregir código', 'Más créditos'], recommended: true },
+    { id: 'empresa', name: 'Grandes Cuentas', price: 'Desde 99 €/mes', creditsLabel: 'Ilimitados / por puesto', features: ['Todo lo Profesional', 'Multi-usuario y roles', 'Sistemas personalizados', 'Soporte prioritario', 'Facturación central'] }
+  ];
+
+  let plansHtml = plans.map(function(p) {
+    const isCurrent = currentPlan === p.id;
+    return (
+      '<div class="bg-[#0b1326] border ' + (isCurrent ? 'border-cyan-500/50 bg-cyan-500/5' : 'border-slate-800') + ' rounded-xl p-4 relative">' +
+        (p.recommended ? '<div class="absolute -top-2 right-3 text-[9px] font-bold bg-emerald-500 text-white px-2 py-0.5 rounded-full">RECOMENDADO</div>' : '') +
+        '<div class="flex items-start justify-between gap-2 mb-2">' +
+          '<div><div class="text-sm font-bold text-white">' + p.name + '</div><div class="text-[11px] text-slate-400 font-mono">' + p.price + '</div></div>' +
+          (isCurrent ? '<div class="text-[10px] text-cyan-400 font-mono border border-cyan-500/40 px-2 py-0.5 rounded-full">ACTUAL</div>' : '') +
+        '</div>' +
+        '<div class="text-[11px] text-cyan-300/80 font-mono mb-2">' + p.creditsLabel + '</div>' +
+        '<ul class="space-y-1 mb-3">' +
+          p.features.map(function(f) {
+            return '<li class="text-[11px] text-slate-400 flex gap-1.5"><span class="text-emerald-400">✓</span><span>' + f + '</span></li>';
+          }).join('') +
+        '</ul>' +
+        (!isCurrent
+          ? '<button onclick="selectPlan(\'' + p.id + '\')" class="w-full py-2.5 rounded-xl text-xs font-bold border border-slate-700 bg-[#131b2e] text-slate-200 touch-btn">Elegir ' + p.name + '</button>'
+          : '<div class="w-full py-2.5 rounded-xl text-xs font-bold text-center text-cyan-400/70 border border-cyan-500/20">Plan activo</div>') +
+      '</div>'
+    );
+  }).join('');
+
+  return (
+    '<div class="flex-1 flex flex-col p-4 min-h-screen pb-8">' +
+      '<button onclick="closePlansScreen()" class="text-cyan-400 text-sm font-mono mb-4 flex items-center gap-1 touch-btn self-start">← Atrás</button>' +
+      '<div class="mb-5"><div class="text-[11px] font-mono text-cyan-400 mb-1">PLAN Y CRÉDITOS</div><h2 class="text-xl font-black">Tu suscripción</h2></div>' +
+      '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-4 mb-5">' +
+        '<div class="flex items-center justify-between mb-3">' +
+          '<div><div class="text-[10px] text-slate-500 font-mono uppercase">Plan actual</div><div class="text-sm font-bold text-white">' + planNames[currentPlan] + '</div></div>' +
+          '<div class="text-right"><div class="text-[10px] text-slate-500 font-mono uppercase">Créditos</div><div class="text-lg font-bold text-cyan-400 font-mono">' + credits + '</div></div>' +
+        '</div>' +
+        '<div class="w-full h-2 bg-[#060e20] rounded-full overflow-hidden"><div class="h-2 bg-cyan-500 rounded-full" style="width:' + Math.min(100,(credits/300)*100) + '%"></div></div>' +
+        '<div class="text-[10px] text-slate-500 mt-1.5 font-mono">Se usan en IA, importación y análisis de código</div>' +
+      '</div>' +
+      '<div class="space-y-3 flex-1">' + plansHtml + '</div>' +
+      '<div class="mt-5 bg-[#0b1326] border border-slate-800 rounded-xl p-4">' +
+        '<div class="text-xs font-bold text-white mb-2">Comprar créditos extra</div>' +
+        '<div class="grid grid-cols-3 gap-2">' +
+          '<button onclick="buyCredits(50)" class="py-2.5 rounded-xl text-[11px] font-bold border border-slate-700 bg-[#131b2e] text-slate-300 touch-btn">+50<br><span class="text-cyan-400">2,99 €</span></button>' +
+          '<button onclick="buyCredits(150)" class="py-2.5 rounded-xl text-[11px] font-bold border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 touch-btn">+150<br><span class="text-cyan-400">6,99 €</span></button>' +
+          '<button onclick="buyCredits(400)" class="py-2.5 rounded-xl text-[11px] font-bold border border-slate-700 bg-[#131b2e] text-slate-300 touch-btn">+400<br><span class="text-cyan-400">14,99 €</span></button>' +
+        '</div>' +
+        '<div class="text-[10px] text-slate-500 mt-2 font-mono text-center">Simulación · Sin cobro real</div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+function selectPlan(planId) {
+  if (planId === currentPlan) return;
+  if (!confirm('¿Cambiar al plan ' + planNames[planId] + '?')) return;
+  currentPlan = planId;
+  localStorage.setItem('plcPlan', planId);
+  if (planId === 'estudiante') credits = Math.max(credits, 50);
+  if (planId === 'profesional') credits = Math.max(credits, 300);
+  if (planId === 'empresa') credits = Math.max(credits, 999);
+  localStorage.setItem('plcCredits', String(credits));
+  alert('Plan actualizado a: ' + planNames[planId]);
+  render();
+}
+
+function buyCredits(amount) {
+  if (!confirm('¿Añadir ' + amount + ' créditos? (simulación)')) return;
+  credits += amount;
+  localStorage.setItem('plcCredits', String(credits));
+  alert('+' + amount + ' créditos. Total: ' + credits);
+  render();
+}
+
+function consumeCredits(amount) {
+  if (currentPlan === 'empresa') return true;
+  if (credits < amount) {
+    alert('No te quedan créditos suficientes.\nVe a Plan y créditos para recargar.');
+    return false;
+  }
+  credits -= amount;
+  localStorage.setItem('plcCredits', String(credits));
+  return true;
+}
+
+// ================== SECCIÓN ==================
+function renderSectionScreen() {
+  const options = [
+    { id: 'logic', icon: '⚡', title: 'Lógica', desc: 'Editor Ladder + simulación' },
+    { id: 'process', icon: '🏭', title: 'Proceso 2D', desc: 'Ver la máquina en marcha' },
+    { id: 'ai', icon: '🤖', title: 'Asistente IA', desc: 'Ayuda inteligente' },
+    { id: 'library', icon: '📚', title: 'Biblioteca', desc: aiProfile==='estudiante' ? 'Lecciones progresivas' : 'Guías profesionales' },
+    { id: 'projects', icon: '📁', title: 'Proyectos', desc: 'Guardar y cargar' }
+  ];
+  return (
+    '<div class="flex-1 flex flex-col p-5 min-h-screen">' +
+      '<button onclick="goToProfileFromSections()" class="text-cyan-400 text-sm font-mono mb-4 flex items-center gap-1 touch-btn self-start">← Atrás</button>' +
+      '<div class="mb-5"><div class="text-[11px] font-mono text-cyan-400 mb-1">ELEGIR SECCIÓN</div><h2 class="text-xl font-black">¿Qué sección quieres abrir?</h2></div>' +
+      '<div class="space-y-2.5 flex-1">' +
+        options.map(function(opt) {
+          return (
+            '<div onclick="tempSection=\'' + opt.id + '\'; render()" class="bg-[#131b2e] border rounded-xl p-3.5 flex items-center gap-3 touch-btn ' + (tempSection===opt.id?'option-selected':'border-slate-700') + '">' +
+              '<div class="text-xl w-8 text-center">' + opt.icon + '</div>' +
+              '<div class="flex-1"><div class="text-sm font-bold">' + opt.title + '</div><div class="text-[11px] text-slate-500">' + opt.desc + '</div></div>' +
+              (tempSection===opt.id?'<div class="text-cyan-400">✓</div>':'') +
+            '</div>'
+          );
+        }).join('') +
+      '</div>' +
+      '<button onclick="confirmSection()" class="w-full bg-cyan-600 text-white font-bold py-3.5 rounded-xl touch-btn mt-4">Entrar</button>' +
+    '</div>'
+  );
+}
+
+function goToProfileFromSections() { showSectionScreen = false; showProfileScreen = true; tempProfile = aiProfile; tempSystem = preferredSystem; render(); }
+function confirmSection() { currentTab = tempSection; localStorage.setItem('plcStartTab', currentTab); showSectionScreen = false; showProfileScreen = false; render(); }
+
+// ================== PERFIL ==================
+function renderProfileScreen() {
+  return (
+    '<div class="flex-1 flex flex-col p-5 min-h-screen">' +
+      '<button onclick="showProfileScreen=false; showSectionScreen=true; render()" class="text-cyan-400 text-sm font-mono mb-4 flex items-center gap-1 touch-btn self-start">← Atrás</button>' +
+      '<div class="mb-6"><div class="text-[11px] font-mono text-cyan-400 mb-1">CAMBIAR PERFIL</div><h2 class="text-xl font-black">¿Cómo quieres usar PLC Lab?</h2></div>' +
+      '<div class="space-y-3 flex-1">' +
+        '<div onclick="tempProfile=\'estudiante\'; tempSystem=null; render()" class="bg-[#131b2e] border rounded-xl p-4 touch-btn ' + (tempProfile==='estudiante'?'option-selected':'border-slate-700') + '">' +
+          '<div class="text-2xl mb-1">🎓</div><div class="text-sm font-bold">Estudiante</div><div class="text-xs text-slate-400">Aprender y practicar</div>' +
+        '</div>' +
+        '<div onclick="tempProfile=\'profesional\'; render()" class="bg-[#131b2e] border rounded-xl p-4 touch-btn ' + (tempProfile==='profesional'?'option-selected':'border-slate-700') + '">' +
+          '<div class="text-2xl mb-1">🧰</div><div class="text-sm font-bold">Profesional</div><div class="text-xs text-slate-400">Modernizar y revisar código</div>' +
+        '</div>' +
+        (tempProfile === 'profesional' ? (
+          '<div class="mt-4">' +
+            '<div class="text-xs text-slate-400 mb-2 font-mono">Sistema preferido</div>' +
+            '<div class="grid grid-cols-2 gap-2">' +
+              ['wincc','factorytalk','ignition','opcua'].map(function(s) {
+                return '<button onclick="tempSystem=\'' + s + '\'; render()" class="py-2 rounded-xl text-[11px] font-bold border touch-btn ' + (tempSystem===s?'option-selected':'border-slate-700 text-slate-400') + '">' + systemNames[s] + '</button>';
+              }).join('') +
+            '</div>' +
+          '</div>'
+        ) : '') +
+      '</div>' +
+      '<button onclick="openPlansScreen()" class="w-full mt-3 py-3 rounded-xl text-xs font-bold border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 touch-btn">💳 Plan y créditos · ' + planNames[currentPlan] + ' · ' + credits + ' Cr</button>' +
+      '<button onclick="confirmProfile()" class="w-full bg-cyan-600 text-white font-bold py-3.5 rounded-xl touch-btn mt-3">Continuar</button>' +
+    '</div>'
+  );
+}
+
+function confirmProfile() {
+  aiProfile = tempProfile;
+  preferredSystem = tempSystem;
+  localStorage.setItem('plcProfile', aiProfile);
+  if (preferredSystem) localStorage.setItem('plcSystem', preferredSystem);
+  else localStorage.removeItem('plcSystem');
+  showProfileScreen = false;
+  showSectionScreen = true;
+  tempSection = currentTab;
+  render();
+}
+
+// ================== CONTENT ==================
+function renderContent() {
+  const main = document.getElementById('mainContent');
+  if (!main) return;
+  if (currentTab === 'logic') main.innerHTML = renderLogic();
+  else if (currentTab === 'process') main.innerHTML = renderProcess();
+  else if (currentTab === 'ai') main.innerHTML = renderAI();
+  else if (currentTab === 'library') main.innerHTML = renderLibrary();
+  else if (currentTab === 'projects') main.innerHTML = renderProjects();
+}
+
+// ----- LÓGICA -----
+function renderLogic() {
+  const symbols = { NO:'┤ ├', NC:'┤/├', coil:'( )', set:'(S)', reset:'(R)' };
+  return (
+    '<div class="flex gap-1.5 overflow-x-auto pb-1">' +
+      '<button onclick="addRung()" class="bg-cyan-600 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg touch-btn whitespace-nowrap">+ Rung</button>' +
+      '<button onclick="insertEl(\'NO\')" class="bg-[#131b2e] border border-slate-700 text-[11px] px-2.5 py-1.5 rounded-lg font-mono touch-btn">┤ ├</button>' +
+      '<button onclick="insertEl(\'NC\')" class="bg-[#131b2e] border border-slate-700 text-[11px] px-2.5 py-1.5 rounded-lg font-mono touch-btn">┤/├</button>' +
+      '<button onclick="insertEl(\'coil\')" class="bg-[#131b2e] border border-slate-700 text-[11px] px-2.5 py-1.5 rounded-lg font-mono touch-btn">( )</button>' +
+      '<button onclick="insertEl(\'set\')" class="bg-[#131b2e] border border-slate-700 text-[11px] px-2.5 py-1.5 rounded-lg font-mono touch-btn">(S)</button>' +
+      '<button onclick="insertEl(\'reset\')" class="bg-[#131b2e] border border-slate-700 text-[11px] px-2.5 py-1.5 rounded-lg font-mono touch-btn">(R)</button>' +
+      '<button onclick="insertEl(\'TON\')" class="bg-[#131b2e] border border-cyan-500/40 text-[11px] px-2.5 py-1.5 rounded-lg font-mono text-cyan-300 touch-btn">TON</button>' +
+      '<button onclick="insertEl(\'TOF\')" class="bg-[#131b2e] border border-cyan-500/40 text-[11px] px-2.5 py-1.5 rounded-lg font-mono text-cyan-300 touch-btn">TOF</button>' +
+      '<button onclick="insertEl(\'CTU\')" class="bg-[#131b2e] border border-amber-500/40 text-[11px] px-2.5 py-1.5 rounded-lg font-mono text-amber-300 touch-btn">CTU</button>' +
+    '</div>' +
+    '<div class="flex justify-between text-[11px] font-mono text-slate-400 px-1"><span>OB1 — Main</span><span>' + rungs.length + ' Rung' + (rungs.length!==1?'s':'') + '</span></div>' +
+    '<div class="space-y-3">' +
+      rungs.map(function(rung, idx) {
+        const isSelected = selectedRungId === rung.id;
+        const hasPower = rung.elements.some(function(e){ return !!e.active || !!e.q; });
+        return (
+          '<div class="bg-[#0b1326] border ' + (isSelected?'rung-selected border-cyan-500/50':'border-slate-800') + ' rounded-xl p-3" onclick="selectRung(' + rung.id + ')">' +
+            '<div class="flex justify-between text-[11px] font-mono text-slate-400 mb-2">' +
+              '<span>Rung ' + String(idx+1).padStart(3,'0') + ' · ' + rung.comment + '</span>' +
+              '<button onclick="event.stopPropagation();deleteRung(' + rung.id + ')" class="text-rose-400 touch-btn px-1">✕</button>' +
+            '</div>' +
+            '<div class="bg-[#060e20] p-2.5 rounded-lg border border-slate-900 flex items-center gap-1 overflow-x-auto">' +
+              '<div class="w-1.5 h-14 rounded-full shrink-0 ' + (hasPower?'bg-emerald-400':'bg-slate-700') + '"></div>' +
+              rung.elements.map(function(el, ei) {
+                if (el.type === 'TON' || el.type === 'TOF') {
+                  const on = !!el.active;
+                  const q = !!el.q;
+                  const pt = el.pt || 3000;
+                  const ptLabel = pt >= 1000 ? ((pt / 1000) + 's') : (pt + 'ms');
+                  return (
+                    '<div class="min-w-[118px] border rounded-lg overflow-hidden ' + (on || q ? 'border-emerald-500/60' : 'border-slate-600') + '" onclick="event.stopPropagation()">' +
+                      '<button onclick="toggleEl(' + rung.id + ',' + ei + ')" class="w-full bg-[#0b1326] px-2 py-1 text-center border-b border-slate-700 touch-btn">' +
+                        '<div class="text-[10px] font-bold ' + (q?'text-emerald-300':'text-cyan-300') + '">' + (el.label || el.type) + '</div>' +
+                        '<div class="text-[8px] text-slate-500 font-mono">tocar = IN</div>' +
+                      '</button>' +
+                      '<div class="grid grid-cols-2 gap-1 p-1.5 text-[9px] font-mono">' +
+                        '<div class="text-left">' +
+                          '<button onclick="toggleEl(' + rung.id + ',' + ei + ')" class="block w-full text-left touch-btn ' + (on?'text-emerald-400':'text-slate-400') + '">IN ' + (on?'1':'0') + '</button>' +
+                          '<button onclick="cycleTimerPt(' + rung.id + ',' + ei + ')" class="block w-full text-left touch-btn text-amber-300/90 mt-0.5">PT ' + ptLabel + ' ⟳</button>' +
+                        '</div>' +
+                        '<div class="text-right">' +
+                          '<div class="' + (q?'text-emerald-400':'text-slate-400') + '">Q ' + (q?'1':'0') + '</div>' +
+                          '<div class="text-slate-500 mt-0.5">ET ' + (el.et || 0) + 'ms</div>' +
+                        '</div>' +
+                      '</div>' +
+                    '</div>' +
+                    (ei < rung.elements.length-1 ? '<div class="w-2.5 h-0.5 shrink-0 ' + (q?'bg-emerald-500':'bg-slate-600') + '"></div>' : '')
+                  );
+                }
+                if (el.type === 'CTU') {
+                  const q = !!el.q;
+                  return (
+                    '<div class="min-w-[118px] border rounded-lg overflow-hidden ' + (q ? 'border-emerald-500/60' : 'border-slate-600') + '" onclick="event.stopPropagation()">' +
+                      '<div class="bg-[#0b1326] px-2 py-1 text-center border-b border-slate-700">' +
+                        '<div class="text-[10px] font-bold ' + (q?'text-emerald-300':'text-amber-300') + '">' + (el.label || 'CTU') + '</div>' +
+                        '<div class="text-[8px] text-slate-500 font-mono">flanco en CU</div>' +
+                      '</div>' +
+                      '<div class="grid grid-cols-2 gap-1 p-1.5 text-[9px] font-mono">' +
+                        '<div class="text-left">' +
+                          '<button onclick="countCtu(' + rung.id + ',' + ei + ')" class="block w-full text-left touch-btn text-cyan-300">CU +1</button>' +
+                          '<button onclick="resetCtu(' + rung.id + ',' + ei + ')" class="block w-full text-left touch-btn text-rose-300 mt-0.5">R reset</button>' +
+                          '<button onclick="cycleCtuPv(' + rung.id + ',' + ei + ')" class="block w-full text-left touch-btn text-amber-300/90 mt-0.5">PV ' + (el.pv || 10) + ' ⟳</button>' +
+                        '</div>' +
+                        '<div class="text-right">' +
+                          '<div class="' + (q?'text-emerald-400':'text-slate-400') + '">Q ' + (q?'1':'0') + '</div>' +
+                          '<div class="text-slate-400 mt-0.5">CV ' + (el.cv || 0) + '</div>' +
+                        '</div>' +
+                      '</div>' +
+                    '</div>' +
+                    (ei < rung.elements.length-1 ? '<div class="w-2.5 h-0.5 shrink-0 ' + (q?'bg-emerald-500':'bg-slate-600') + '"></div>' : '')
+                  );
+                }
+                return (
+                  '<button onclick="event.stopPropagation();toggleEl(' + rung.id + ',' + ei + ')" class="flex flex-col items-center px-2 py-1.5 border rounded-lg min-w-[60px] ' + (el.active?'border-emerald-500/70 bg-emerald-950/40':'border-slate-600 bg-slate-800/80') + ' touch-btn">' +
+                    '<span class="text-[10px] font-bold ' + (el.active?'text-emerald-400':'text-cyan-400') + '">' + el.addr + '</span>' +
+                    '<span class="text-sm font-bold ' + (el.active?'text-emerald-300':'text-slate-300') + '">' + (symbols[el.type] || el.type) + '</span>' +
+                    '<span class="text-[9px] text-slate-500">' + el.label + '</span>' +
+                  '</button>' +
+                  (ei < rung.elements.length-1 ? '<div class="w-2.5 h-0.5 shrink-0 ' + (el.active?'bg-emerald-500':'bg-slate-600') + '"></div>' : '')
+                );
+              }).join('') +
+              '<div class="w-1.5 h-14 rounded-full shrink-0 ' + (((rung.elements[rung.elements.length-1]||{}).active || (rung.elements[rung.elements.length-1]||{}).q)?'bg-emerald-400':'bg-slate-700') + '"></div>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('') +
+    '</div>' +
+    '<div class="text-[10px] text-slate-500 font-mono text-center">TON/TOF: IN arranca · PT cambia tiempo. CTU: CU cuenta un flanco · R resetea · PV cambia preset.</div>'
+  );
+}
+
+function selectRung(id) { selectedRungId = id; renderContent(); }
+function addRung() {
+  const id = nextRungId++;
+  rungs.push({ id: id, comment: 'Nuevo Rung', elements: [
+    { type: 'NO', addr: '%I0.' + (id%8), label: 'IN', active: false },
+    { type: 'coil', addr: '%Q0.' + (id%8), label: 'OUT', active: false }
+  ]});
+  selectedRungId = id;
+  renderContent();
+}
+function deleteRung(id) {
+  if (rungs.length <= 1) return alert('Mínimo 1 rung');
+  rungs = rungs.filter(function(r){ return r.id !== id; });
+  if (selectedRungId === id) selectedRungId = rungs[0].id;
+  renderContent();
+}
+function insertEl(type) {
+  const rung = rungs.find(function(r){ return r.id === selectedRungId; });
+  if (!rung) return;
+
+  if (type === 'TON' || type === 'TOF') {
+    const n = rungs.reduce(function(acc, r) {
+      return acc + r.elements.filter(function(e){ return e.type === type; }).length;
+    }, 0) + 1;
+    rung.elements.splice(Math.max(0, rung.elements.length - (rung.elements.length ? 1 : 0)), 0, {
+      type: type,
+      label: type + n,
+      addr: type + n,
+      pt: 3000,
+      et: 0,
+      active: false,
+      q: false
+    });
+    ensureTonTimer();
+    renderContent();
+    return;
+  }
+
+  if (type === 'CTU') {
+    const n = rungs.reduce(function(acc, r) {
+      return acc + r.elements.filter(function(e){ return e.type === 'CTU'; }).length;
+    }, 0) + 1;
+    rung.elements.splice(Math.max(0, rung.elements.length - (rung.elements.length ? 1 : 0)), 0, {
+      type: 'CTU',
+      label: 'CTU' + n,
+      addr: 'CTU' + n,
+      pv: 10,
+      cv: 0,
+      q: false,
+      active: false
+    });
+    renderContent();
+    return;
+  }
+
+  const isCoil = type==='coil'||type==='set'||type==='reset';
+  const labels = { NO:'NO', NC:'NC', coil:'COIL', set:'SET', reset:'RST' };
+  rung.elements.splice(Math.max(0, rung.elements.length-1), 0, {
+    type: type,
+    addr: (isCoil?'%Q0.':'%I0.') + Math.floor(Math.random()*8),
+    label: labels[type],
+    active: false
+  });
+  renderContent();
+}
+function toggleEl(rid, ei) {
+  if (!isRun) return;
+  const r = rungs.find(function(x){ return x.id === rid; });
+  if (!r || !r.elements[ei]) return;
+  const el = r.elements[ei];
+  el.active = !el.active;
+  if (el.type === 'TON' && !el.active) {
+    el.et = 0;
+    el.q = false;
+  }
+  if (el.type === 'TOF' && el.active) {
+    el.et = 0;
+    el.q = true;
+  }
+  ensureTonTimer();
+  renderContent();
+}
+
+function cycleTimerPt(rid, ei) {
+  const r = rungs.find(function(x){ return x.id === rid; });
+  if (!r || !r.elements[ei]) return;
+  const el = r.elements[ei];
+  if (el.type !== 'TON' && el.type !== 'TOF') return;
+  const presets = [1000, 2000, 3000, 5000, 10000];
+  const cur = el.pt || 3000;
+  let idx = presets.indexOf(cur);
+  idx = (idx + 1) % presets.length;
+  el.pt = presets[idx];
+  el.et = 0;
+  if (el.type === 'TON') el.q = false;
+  if (el.type === 'TOF' && el.active) el.q = true;
+  renderContent();
+}
+
+function countCtu(rid, ei) {
+  if (!isRun) return;
+  const r = rungs.find(function(x){ return x.id === rid; });
+  if (!r || !r.elements[ei] || r.elements[ei].type !== 'CTU') return;
+  const el = r.elements[ei];
+  el.cv = (el.cv || 0) + 1;
+  el.q = el.cv >= (el.pv || 10);
+  renderContent();
+}
+
+function resetCtu(rid, ei) {
+  if (!isRun) return;
+  const r = rungs.find(function(x){ return x.id === rid; });
+  if (!r || !r.elements[ei] || r.elements[ei].type !== 'CTU') return;
+  const el = r.elements[ei];
+  el.cv = 0;
+  el.q = false;
+  renderContent();
+}
+
+function cycleCtuPv(rid, ei) {
+  const r = rungs.find(function(x){ return x.id === rid; });
+  if (!r || !r.elements[ei] || r.elements[ei].type !== 'CTU') return;
+  const presets = [5, 10, 12, 20];
+  const el = r.elements[ei];
+  const cur = el.pv || 10;
+  let idx = presets.indexOf(cur);
+  idx = (idx + 1) % presets.length;
+  el.pv = presets[idx];
+  el.q = (el.cv || 0) >= el.pv;
+  renderContent();
+}
+
+let tonTimerId = null;
+function ensureTonTimer() {
+  const anyTimer = rungs.some(function(r){
+    return r.elements.some(function(e){ return e.type === 'TON' || e.type === 'TOF'; });
+  });
+  if (!anyTimer) {
+    if (tonTimerId) { clearInterval(tonTimerId); tonTimerId = null; }
+    return;
+  }
+  if (tonTimerId) return;
+  tonTimerId = setInterval(function() {
+    if (!isRun) return;
+    let changed = false;
+    rungs.forEach(function(r) {
+      r.elements.forEach(function(el) {
+        if (el.type === 'TON') {
+          if (el.active) {
+            if (el.et < el.pt) {
+              el.et = Math.min(el.pt, (el.et || 0) + 100);
+              changed = true;
+            }
+            const newQ = el.et >= el.pt;
+            if (el.q !== newQ) { el.q = newQ; changed = true; }
+          } else if (el.et !== 0 || el.q) {
+            el.et = 0;
+            el.q = false;
+            changed = true;
+          }
+        }
+        if (el.type === 'TOF') {
+          if (el.active) {
+            if (el.et !== 0 || !el.q) {
+              el.et = 0;
+              el.q = true;
+              changed = true;
+            }
+          } else if (el.q) {
+            if ((el.et || 0) < el.pt) {
+              el.et = Math.min(el.pt, (el.et || 0) + 100);
+              changed = true;
+            }
+            const newQ = el.et < el.pt;
+            if (el.q !== newQ) { el.q = newQ; changed = true; }
+          }
+        }
+      });
+    });
+    if (changed && currentTab === 'logic' && !showProfileScreen && !showSectionScreen && !showPlansScreen) {
+      renderContent();
+    }
+  }, 100);
+}
+
+// ----- PROCESO -----
+function renderProcess() {
+  processState.pump = processState.start && processState.stop && processState.levelLow;
+  processState.belt = processState.pump || processState.sensor;
+  processState.alarm = !processState.stop;
+  return (
+    '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 flex justify-between items-center">' +
+      '<div><div class="text-xs font-bold">Línea de Llenado + Cinta</div><div class="text-[10px] text-slate-400 font-mono">Vista de Proceso 2D</div></div>' +
+      '<div class="text-[10px] font-mono ' + (isRun?'text-emerald-400':'text-rose-400') + '">' + (isRun?'● RUN':'● STOP') + '</div>' +
+    '</div>' +
+    '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-4 space-y-5">' +
+      '<div class="flex items-end justify-center gap-8">' +
+        '<div class="relative">' +
+          '<div class="relative w-28 h-40 border-2 border-slate-600 rounded-b-xl bg-[#060e20] overflow-hidden">' +
+            '<div class="absolute bottom-0 left-0 right-0 bg-cyan-500/70 transition-all duration-700" style="height:' + (processState.levelLow?32:78) + '%"></div>' +
+            '<div class="absolute inset-0 flex items-center justify-center text-[11px] font-mono text-white/80 z-10">Depósito</div>' +
+          '</div>' +
+          '<div class="absolute -right-16 top-3 flex items-center gap-1.5"><div class="w-2.5 h-2.5 rounded-full ' + (!processState.levelLow?'led-on':'led-off') + '"></div><span class="text-[10px] text-slate-500 font-mono">Max</span></div>' +
+          '<div class="absolute -right-16 bottom-4 flex items-center gap-1.5"><div class="w-2.5 h-2.5 rounded-full ' + (processState.levelLow?'led-on':'led-off') + '"></div><span class="text-[10px] text-slate-500 font-mono">Min</span></div>' +
+        '</div>' +
+        '<div class="flex flex-col items-center gap-1">' +
+          '<div class="w-16 h-16 rounded-full border-4 flex items-center justify-center text-2xl ' + (processState.pump?'border-emerald-500 bg-emerald-950/50 pump-on':'border-slate-600 bg-slate-800') + '">⚙️</div>' +
+          '<div class="text-[11px] font-mono ' + (processState.pump?'text-emerald-400':'text-slate-500') + '">' + (processState.pump?'BOMBA ON':'BOMBA OFF') + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="flex justify-center"><div class="w-48 h-2.5 rounded-full bg-slate-700 relative overflow-hidden"><div class="absolute inset-0 bg-cyan-500/50 ' + (processState.pump?'':'hidden') + '"></div></div></div>' +
+      '<div class="space-y-1.5">' +
+        '<div class="text-[10px] font-mono text-slate-400 text-center">Cinta Transportadora</div>' +
+        '<div class="h-12 rounded-xl border border-slate-600 relative overflow-hidden ' + (processState.belt?'belt-on':'bg-slate-800') + '">' +
+          '<div class="absolute top-2 w-9 h-8 bg-amber-600/90 rounded-md border border-amber-500 flex items-center justify-center text-sm transition-all duration-700" style="left:' + (processState.sensor?72:12) + '%">📦</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="grid grid-cols-3 gap-2">' +
+        '<div class="bg-[#060e20] border border-slate-800 rounded-xl p-2.5 text-center"><div class="w-4 h-4 rounded-full mx-auto ' + (processState.pump?'led-on':'led-off') + '"></div><div class="text-[10px] text-slate-500 mt-1.5">Marcha</div></div>' +
+        '<div class="bg-[#060e20] border border-slate-800 rounded-xl p-2.5 text-center"><div class="w-4 h-4 rounded-full mx-auto ' + (processState.alarm?'led-amber':'led-off') + '"></div><div class="text-[10px] text-slate-500 mt-1.5">Alarma</div></div>' +
+        '<div class="bg-[#060e20] border border-slate-800 rounded-xl p-2.5 text-center"><div class="w-4 h-4 rounded-full mx-auto ' + (processState.stop&&!processState.alarm?'led-on':'led-off') + '"></div><div class="text-[10px] text-slate-500 mt-1.5">Listo</div></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="grid grid-cols-2 gap-2">' +
+      '<button onclick="toggleProcess(\'start\')" class="py-2.5 rounded-xl text-xs font-bold border touch-btn ' + (processState.start?'border-cyan-500/50 bg-cyan-500/10 text-cyan-300':'border-slate-700 text-slate-300') + '">START</button>' +
+      '<button onclick="toggleProcess(\'stop\')" class="py-2.5 rounded-xl text-xs font-bold border touch-btn ' + (processState.stop?'border-emerald-500/50 bg-emerald-500/10 text-emerald-300':'border-rose-500/50 bg-rose-500/10 text-rose-300') + '">STOP</button>' +
+      '<button onclick="toggleProcess(\'sensor\')" class="py-2.5 rounded-xl text-xs font-bold border touch-btn ' + (processState.sensor?'border-cyan-500/50 bg-cyan-500/10 text-cyan-300':'border-slate-700 text-slate-300') + '">SENSOR</button>' +
+      '<button onclick="toggleProcess(\'level\')" class="py-2.5 rounded-xl text-xs font-bold border touch-btn ' + (processState.levelLow?'border-cyan-500/50 bg-cyan-500/10 text-cyan-300':'border-slate-700 text-slate-300') + '">Nivel Bajo</button>' +
+    '</div>'
+  );
+}
+function toggleProcess(key) {
+  if (!isRun) return;
+  if (key==='start') processState.start = !processState.start;
+  if (key==='stop') processState.stop = !processState.stop;
+  if (key==='sensor') processState.sensor = !processState.sensor;
+  if (key==='level') processState.levelLow = !processState.levelLow;
+  renderContent();
+}
+
+// ----- IA -----
+function renderAI() {
+  return (
+    '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 flex justify-between items-center">' +
+      '<div><div class="text-xs font-bold text-cyan-400">🤖 Asistente IEC</div><div class="text-[11px] text-slate-400">Modo ' + (aiProfile==='estudiante'?'Estudiante':'Profesional') + (preferredSystem?' · '+systemNames[preferredSystem]:'') + '</div></div>' +
+      '<div class="text-[10px] font-mono text-cyan-400">' + credits + ' Cr</div>' +
+    '</div>' +
+    '<div class="grid grid-cols-2 gap-2">' +
+      (aiProfile==='estudiante'
+        ? '<button onclick="quickAI(\'crear\')" class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 text-left touch-btn"><div class="text-base">✨</div><div class="text-xs font-bold mt-1">Crear</div></button>' +
+          '<button onclick="quickAI(\'explicar\')" class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 text-left touch-btn"><div class="text-base">📖</div><div class="text-xs font-bold mt-1">Explicar</div></button>'
+        : '<button onclick="quickAI(\'modernizar\')" class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 text-left touch-btn"><div class="text-base">🔄</div><div class="text-xs font-bold mt-1">Modernizar</div></button>' +
+          '<button onclick="quickAI(\'scada\')" class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 text-left touch-btn"><div class="text-base">📡</div><div class="text-xs font-bold mt-1">PLC↔SCADA</div></button>') +
+      '<button onclick="document.getElementById(\'aiFileInput\').click()" class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 text-left touch-btn"><div class="text-base">📄</div><div class="text-xs font-bold mt-1">Importar</div></button>' +
+      '<button onclick="quickAI(\'ejemplo\')" class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 text-left touch-btn"><div class="text-base">💡</div><div class="text-xs font-bold mt-1">Ejemplo</div></button>' +
+    '</div>' +
+    '<input type="file" id="aiFileInput" accept=".st,.txt,.scl,.awl" class="hidden" onchange="handleAIFile(event)">' +
+    '<div id="aiChat" class="bg-[#060e20] border border-slate-800 rounded-xl p-3 h-52 overflow-y-auto space-y-2.5 text-xs">' +
+      '<div class="bg-[#131b2e] border border-slate-700 rounded-xl p-3">' +
+        '<div class="text-cyan-400 font-bold mb-1">🤖 Asistente IEC</div>' +
+        '<div class="text-slate-300">' + (aiProfile==='estudiante'?'Modo Estudiante. Puedo crear, explicar y corregir.':'Modo Profesional. Puedo modernizar y mejorar conexiones SCADA.') + '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="flex gap-2">' +
+      '<input id="aiInput" class="flex-1 bg-[#0b1326] border border-slate-700 rounded-xl px-3 py-2.5 text-xs outline-none focus:border-cyan-500" placeholder="Describe, pega código o pregunta..." onkeydown="if(event.key===\'Enter\')sendAI()">' +
+      '<button onclick="sendAI()" class="bg-cyan-600 text-white px-4 py-2.5 rounded-xl text-xs font-bold touch-btn">Enviar</button>' +
+    '</div>'
+  );
+}
+
+function quickAI(type) {
+  const prompts = {
+    crear: 'Quiero un control de bomba con marcha, paro y temporizador',
+    explicar: 'Explícame el enclavamiento marcha/paro',
+    modernizar: '¿Cómo modernizo un programa antiguo de S7-300?',
+    scada: '¿Cómo mejoro la comunicación PLC-SCADA?',
+    ejemplo: 'Dame un ejemplo de TON'
+  };
+  document.getElementById('aiInput').value = prompts[type] || '';
+  sendAI();
+}
+
+function sendAI() {
+  const input = document.getElementById('aiInput');
+  const text = (input && input.value || '').trim();
+  if (!text) return;
+  if (!consumeCredits(1)) { render(); return; }
+  appendAI(text, 'user');
+  input.value = '';
+  setTimeout(function(){ appendAI(generateAIReply(text), 'ai'); render(); }, 600);
+}
+
+function generateAIReply(msg) {
+  const lower = msg.toLowerCase();
+  if (msg.indexOf('PROGRAM') >= 0 || msg.indexOf('VAR') >= 0 || msg.indexOf('%I') >= 0 || msg.indexOf('%Q') >= 0) return analyzeCode(msg);
+  if (lower.indexOf('scada') >= 0 || lower.indexOf('hmi') >= 0 || lower.indexOf('opc') >= 0) {
+    return preferredSystem ? getScadaGuide(preferredSystem).replace(/\n/g,'<br>') : 'Selecciona primero tu sistema en el perfil.';
+  }
+  if (lower.indexOf('modernizar') >= 0 || lower.indexOf('antiguo') >= 0) {
+    return 'Orden recomendado:<br>1. Pasar a Structured Text<br>2. Variables simbólicas<br>3. Separar seguridad y proceso<br>4. Tags estructurados para SCADA';
+  }
+  if (lower.indexOf('ejemplo') >= 0 || lower.indexOf('ton') >= 0 || lower.indexOf('bomba') >= 0 || lower.indexOf('crear') >= 0) {
+    const code = 'PROGRAM Control_Bomba\nVAR\n  Start, Stop, Bomba : BOOL;\n  TON1 : TON;\nEND_VAR\n\nIF Start AND NOT Stop THEN\n  Bomba := TRUE;\nEND_IF;\n\nTON1(IN:=Bomba, PT:=T#5s);\nEND_PROGRAM';
+    lastCorrectedCode = code;
+    return 'Ejemplo generado:<br><pre class="bg-[#060e20] p-2 rounded text-[11px] mt-1 overflow-x-auto font-mono text-cyan-300">' + escapeHtml(code) + '</pre>';
+  }
+  if (lower.indexOf('explicar') >= 0 || lower.indexOf('enclavamiento') >= 0) {
+    return 'Enclavamiento marcha/paro:<br>1. START activa la salida<br>2. Contacto de la salida mantiene la marcha<br>3. STOP (NC) corta de forma segura';
+  }
+  return aiProfile==='estudiante' ? 'Puedo crear, explicar o corregir. ¿Qué practicas?' : 'Puedo modernizar lógica o mejorar conexiones SCADA.';
+}
+
+function analyzeCode(code) {
+  let corrected = code.trim();
+  const issues = [];
+  if (code.toUpperCase().indexOf('VAR') >= 0 && code.toUpperCase().indexOf('END_VAR') < 0) { issues.push('Falta END_VAR'); corrected += '\nEND_VAR'; }
+  if (code.toUpperCase().indexOf('PROGRAM') >= 0 && code.toUpperCase().indexOf('END_PROGRAM') < 0) { issues.push('Falta END_PROGRAM'); corrected += '\n\nEND_PROGRAM'; }
+  lastCorrectedCode = corrected;
+  return '📄 Análisis<br>' + (issues.length ? '⚠️ ' + issues.join('<br>') : '✅ Estructura OK') + '<br><pre class="bg-[#060e20] p-2 rounded text-[11px] mt-1 font-mono text-cyan-300">' + escapeHtml(corrected) + '</pre>';
+}
+
+function handleAIFile(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (!consumeCredits(2)) { render(); return; }
+  const reader = new FileReader();
+  reader.onload = function(ev) {
+    appendAI('📄 ' + file.name, 'user');
+    setTimeout(function(){ appendAI(analyzeCode(ev.target.result), 'ai'); render(); }, 700);
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+}
+
+function appendAI(text, who) {
+  const chat = document.getElementById('aiChat');
+  if (!chat) return;
+  const div = document.createElement('div');
+  div.className = who==='user' ? 'bg-cyan-500/10 border border-cyan-500/30 rounded-xl p-2.5 ml-4' : 'bg-[#131b2e] border border-slate-700 rounded-xl p-2.5';
+  div.innerHTML = '<div class="' + (who==='user'?'text-cyan-300':'text-cyan-400') + ' font-bold mb-0.5">' + (who==='user'?'Tú':'🤖 IA') + '</div><div class="text-slate-300">' + text + '</div>';
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function escapeHtml(t) {
+  return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ----- BIBLIOTECA -----
+function renderLibrary() {
+  return aiProfile === 'estudiante' ? renderStudentLibrary() : renderProfessionalLibrary();
+}
+
+function fbBlock(title, leftPins, rightPins, note) {
+  // leftPins/rightPins: array of {name, hint}
+  const left = (leftPins || []).map(function(p) {
+    return (
+      '<div class="flex items-center gap-2 mb-2 last:mb-0">' +
+        '<div class="w-2 h-2 rounded-full bg-cyan-400/80"></div>' +
+        '<div><div class="text-[11px] font-mono text-cyan-300">' + p.name + '</div>' +
+        (p.hint ? '<div class="text-[9px] text-slate-500">' + p.hint + '</div>' : '') +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+  const right = (rightPins || []).map(function(p) {
+    return (
+      '<div class="flex items-center justify-end gap-2 mb-2 last:mb-0">' +
+        '<div class="text-right"><div class="text-[11px] font-mono text-emerald-300">' + p.name + '</div>' +
+        (p.hint ? '<div class="text-[9px] text-slate-500">' + p.hint + '</div>' : '') +
+        '</div>' +
+        '<div class="w-2 h-2 rounded-full bg-emerald-400/80"></div>' +
+      '</div>'
+    );
+  }).join('');
+  return (
+    '<div class="bg-[#060e20] border border-slate-700 rounded-xl overflow-hidden mb-3">' +
+      '<div class="bg-[#0b1326] border-b border-slate-700 px-3 py-2 text-center">' +
+        '<div class="text-xs font-bold text-white tracking-wide">' + title + '</div>' +
+        '<div class="text-[9px] text-slate-500 font-mono">FUNCTION BLOCK</div>' +
+      '</div>' +
+      '<div class="grid grid-cols-2 gap-2 p-3">' +
+        '<div>' + left + '</div>' +
+        '<div>' + right + '</div>' +
+      '</div>' +
+      (note ? '<div class="border-t border-slate-800 px-3 py-2 text-[10px] text-slate-400">' + note + '</div>' : '') +
+    '</div>'
+  );
+}
+
+function ladderMini(rows) {
+  // rows: array of strings already formatted
+  return (
+    '<div class="bg-[#060e20] border border-slate-700 rounded-xl p-3 mb-3 font-mono text-[11px] text-cyan-300 whitespace-pre-wrap leading-relaxed">' +
+      rows.join('\n') +
+    '</div>'
+  );
+}
+
+function sectionTitle(t) {
+  return '<div class="text-[10px] font-mono text-cyan-400 mb-2 tracking-wide">' + t + '</div>';
+}
+
+function getLessonContent(id) {
+  const tip = function(t) {
+    return '<div class="mt-3 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3"><div class="text-[10px] font-mono text-amber-300 mb-1">FALLO TÍPICO</div><p class="text-[11px] text-slate-300 leading-relaxed">' + t + '</p></div>';
+  };
+  const use = function(t) {
+    return '<div class="mt-2 text-[11px] text-slate-400"><span class="text-cyan-400 font-mono">Uso en planta:</span> ' + t + '</div>';
+  };
+
+  const data = {
+    1: {
+      title: 'Contactos y Bobinas',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Los contactos <strong>leen</strong> una señal. Las bobinas <strong>escriben</strong> el resultado.</p>' +
+        sectionTitle('EN LADDER') +
+        ladderMini([
+          '┤ ├  Contacto NO  → conduce si la señal es 1',
+          '┤/├  Contacto NC  → conduce si la señal es 0',
+          '( )  Bobina      → pone la salida a 1 si hay continuidad'
+        ]) +
+        sectionTitle('EJEMPLO') +
+        ladderMini([
+          '%I0.0 Pulsador ─┤ ├─ ( ) %Q0.0 Lámpara'
+        ]) +
+        tip('Confundir NO y NC: un STOP debe ir casi siempre como NC para que, al romper el cable o en reposo seguro, la máquina pare.') +
+        use('Cualquier interlock simple de marcha, permiso o señalización.')
+    },
+    2: {
+      title: 'Enclavamiento Marcha/Paro',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">El patrón más usado en industria: START enciende, STOP apaga, y un contacto de la propia salida <strong>mantiene</strong> la marcha.</p>' +
+        sectionTitle('RED LADDER') +
+        ladderMini([
+          '  %I0.0 START ─┤ ├─┬─ %I0.1 STOP ─┤/├─ ( ) %Q0.0 BOMBA',
+          '  %Q0.0 BOMBA ─┤ ├─┘'
+        ]) +
+        sectionTitle('CÓMO FUNCIONA') +
+        ladderMini([
+          '1. Pulsas START → hay continuidad → BOMBA = 1',
+          '2. Suelta START → el contacto de BOMBA mantiene',
+          '3. Pulsas STOP (NC se abre) → BOMBA = 0'
+        ]) +
+        tip('Poner el STOP como NO: la máquina no para bien o depende de mantener el botón. El STOP de emergencia/proceso suele ser NC.') +
+        use('Motores, bombas, cintas, cualquier marcha mantenida con paro prioritario.')
+    },
+    3: {
+      title: 'Temporizador TON',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3"><strong>TON</strong> = retardo a la conexión. Cuando IN pasa a 1, espera PT y entonces Q se pone a 1.</p>' +
+        sectionTitle('BLOQUE FUNCIONAL') +
+        fbBlock('TON', [
+          { name: 'IN', hint: 'Arranque del tiempo' },
+          { name: 'PT', hint: 'Tiempo preset (ej. T#5s)' }
+        ], [
+          { name: 'Q', hint: 'Salida tras el retardo' },
+          { name: 'ET', hint: 'Tiempo transcurrido' }
+        ], 'Si IN vuelve a 0 antes de PT, el temporizador se reinicia.') +
+        sectionTitle('EN STRUCTURED TEXT') +
+        ladderMini([
+          'TON1(IN := Start, PT := T#5s);',
+          'Bomba := TON1.Q;'
+        ]) +
+        sectionTitle('EJEMPLO PRÁCTICO') +
+        ladderMini([
+          'Arranque de bomba con 3 s de retardo:',
+          'IN = marcha pedida',
+          'PT = 3s',
+          'Q  = permiso real de motor'
+        ]) +
+        tip('Usar TON cuando en realidad necesitas un pulso fijo (TP) o un retardo al apagar (TOF). Elige el bloque según el comportamiento, no “porque es el de siempre”.') +
+        use('Retardo de arranque, anti-rebote, confirmación de sensor, secuencias temporizadas.')
+    },
+    4: {
+      title: 'Temporizador TOF',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3"><strong>TOF</strong> = retardo a la desconexión. Cuando IN pasa a 0, Q sigue a 1 durante PT.</p>' +
+        sectionTitle('BLOQUE FUNCIONAL') +
+        fbBlock('TOF', [
+          { name: 'IN', hint: 'Señal de entrada' },
+          { name: 'PT', hint: 'Tiempo de prolongación' }
+        ], [
+          { name: 'Q', hint: 'Sigue activa PT tras caer IN' },
+          { name: 'ET', hint: 'Tiempo transcurrido' }
+        ], 'Ideal para mantener una salida un tiempo después de perder la condición.') +
+        sectionTitle('EN STRUCTURED TEXT') +
+        ladderMini([
+          'TOF1(IN := Sensor, PT := T#3s);',
+          'Luz := TOF1.Q;'
+        ]) +
+        tip('Esperar que TOF “cuente al activarse”. No: cuenta cuando la entrada cae a 0.') +
+        use('Mantener ventilación, luz o válvulas unos segundos tras perder el permiso.')
+    },
+    5: {
+      title: 'Set / Reset',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3"><strong>SET</strong> pone una memoria a 1 y se queda. <strong>RESET</strong> la pone a 0. No hace falta mantener el contacto.</p>' +
+        sectionTitle('BLOQUES') +
+        '<div class="grid grid-cols-2 gap-2 mb-3">' +
+          fbBlock('SET (S)', [{ name: 'IN', hint: 'Pone a 1' }], [{ name: 'Q', hint: 'Memoria a 1' }], '') +
+          fbBlock('RESET (R)', [{ name: 'IN', hint: 'Pone a 0' }], [{ name: 'Q', hint: 'Memoria a 0' }], '') +
+        '</div>' +
+        sectionTitle('EN STRUCTURED TEXT') +
+        ladderMini([
+          'IF Start THEN Memoria := TRUE;  END_IF;',
+          'IF Stop  THEN Memoria := FALSE; END_IF;'
+        ]) +
+        tip('Activar SET y RESET a la vez sin definir prioridad. Define siempre qué gana (normalmente RESET de seguridad).') +
+        use('Memorias de modo, fallos enclavados, mandos a impulsos.')
+    },
+    6: {
+      title: 'Contadores CTU',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3"><strong>CTU</strong> cuenta flancos de subida en CU. Cuando el valor llega a PV, Q se activa.</p>' +
+        sectionTitle('BLOQUE FUNCIONAL') +
+        fbBlock('CTU', [
+          { name: 'CU', hint: 'Cuenta (flanco 0→1)' },
+          { name: 'R', hint: 'Reset del contador' },
+          { name: 'PV', hint: 'Valor preset (ej. 10)' }
+        ], [
+          { name: 'Q', hint: '1 cuando CV ≥ PV' },
+          { name: 'CV', hint: 'Valor actual' }
+        ], 'Cuenta eventos, piezas o ciclos. No uses el nivel continuo: usa el flanco.') +
+        sectionTitle('EN STRUCTURED TEXT') +
+        ladderMini([
+          'CTU1(CU := Sensor, R := Reset, PV := 10);',
+          'Alarma := CTU1.Q;'
+        ]) +
+        sectionTitle('EJEMPLO') +
+        ladderMini([
+          'Piezas por caja = 12',
+          'CU = sensor de paso',
+          'PV = 12',
+          'Q  = caja completa'
+        ]) +
+        tip('Conectar un contacto mantenido a CU sin R_TRIG: cuenta en cada scan y se dispara solo. Cuenta flancos, no el nivel.') +
+        use('Producción, ciclos de máquina, dosificado por número de impulsos.')
+    },
+    7: {
+      title: 'Flancos R_TRIG',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3"><strong>R_TRIG</strong> detecta solo el instante en que una señal pasa de 0 a 1 (un ciclo de scan).</p>' +
+        sectionTitle('BLOQUE FUNCIONAL') +
+        fbBlock('R_TRIG', [
+          { name: 'CLK', hint: 'Señal a vigilar' }
+        ], [
+          { name: 'Q', hint: '1 solo un ciclo al subir' }
+        ], 'Evita contar muchas veces mientras el botón sigue pulsado.') +
+        sectionTitle('EN STRUCTURED TEXT') +
+        ladderMini([
+          'R_TRIG1(CLK := Boton);',
+          'IF R_TRIG1.Q THEN',
+          '  Contador := Contador + 1;',
+          'END_IF;'
+        ]) +
+        tip('Olvidar el flanco en contadores o en SET: una pulsación larga se convierte en mil órdenes.') +
+        use('Botones de HMI, sensores de paso, cualquier “solo una vez”.')
+    },
+    8: {
+      title: 'IF y CASE en ST',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Cuando la lógica es más clara en texto que en Ladder, usa <strong>Structured Text</strong>.</p>' +
+        sectionTitle('IF / ELSIF / ELSE') +
+        ladderMini([
+          'IF Modo = 1 THEN',
+          '  Motor := TRUE;',
+          'ELSIF Modo = 2 THEN',
+          '  Motor := FALSE;',
+          'ELSE',
+          '  Motor := FALSE;',
+          'END_IF;'
+        ]) +
+        sectionTitle('CASE') +
+        ladderMini([
+          'CASE Estado OF',
+          '  0: Arrancar();',
+          '  1: Marcha();',
+          '  2: Parar();',
+          'END_CASE;'
+        ]) +
+        tip('Meter secuencias largas en un único rung Ladder ilegible. Si hay muchos estados, CASE o una máquina de estados en ST suele ser más seguro.') +
+        use('Modos de máquina, recetas, secuencias de arranque/parada.')
+    },
+    9: {
+      title: 'Temporizador TP (Pulso)',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3"><strong>TP</strong> genera un pulso de duración fija PT cuando detecta el flanco de subida en IN. Da igual cuánto dure la entrada.</p>' +
+        sectionTitle('BLOQUE FUNCIONAL') +
+        fbBlock('TP', [
+          { name: 'IN', hint: 'Disparo (flanco)' },
+          { name: 'PT', hint: 'Duración del pulso' }
+        ], [
+          { name: 'Q', hint: 'Pulso de duración PT' },
+          { name: 'ET', hint: 'Tiempo transcurrido' }
+        ], 'Ideal para activar algo un tiempo fijo con un solo impulso.') +
+        sectionTitle('EN STRUCTURED TEXT') +
+        ladderMini([
+          'TP1(IN := Boton, PT := T#2s);',
+          'Sirena := TP1.Q;'
+        ]) +
+        sectionTitle('TON vs TOF vs TP') +
+        ladderMini([
+          'TON → espera y luego enciende',
+          'TOF → apaga con retardo',
+          'TP  → pulso de tiempo fijo al disparar'
+        ]) +
+        tip('Usar TON para “un toque = 2 segundos de sirena”. Eso es TP, no TON.') +
+        use('Sirenas, pilotos de confirmación, dosificación por tiempo, impulsos a válvulas.')
+    },
+    10: {
+      title: 'Comparadores',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Los comparadores comparan valores (enteros, reales, tiempos) y devuelven TRUE/FALSE.</p>' +
+        sectionTitle('OPERACIONES HABITUALES') +
+        ladderMini([
+          'GT  → mayor que      (A > B)',
+          'GE  → mayor o igual  (A >= B)',
+          'LT  → menor que      (A < B)',
+          'LE  → menor o igual  (A <= B)',
+          'EQ  → igual          (A = B)',
+          'NE  → distinto       (A <> B)'
+        ]) +
+        sectionTitle('EJEMPLO ST') +
+        ladderMini([
+          'IF Nivel >= 80.0 THEN',
+          '  ValvulaLlenado := FALSE;',
+          'END_IF;',
+          '',
+          'IF Temperatura > 90.0 THEN',
+          '  AlarmaHot := TRUE;',
+          'END_IF;'
+        ]) +
+        tip('Comparar REAL sin margen: 80.0 y 80.0001 pueden fallar. En proceso real, usa umbrales con histéresis cuando haga falta.') +
+        use('Niveles, temperaturas, piezas contadas, límites de receta, alarmas.')
+    }
+  };
+  return data[id] || { title: 'Lección', body: '<p class="text-slate-400 text-sm">Contenido no disponible.</p>' };
+}
+
+function openLesson(id) {
+  libraryViewId = id;
+  libraryViewKind = 'lesson';
+  renderContent();
+}
+
+function tryLessonInLadder(lessonId) {
+  // Inserta un ejemplo mínimo según la lección y salta a Lógica
+  // No borra el trabajo actual: añade un rung nuevo
+  const id = nextRungId++;
+  let comment = 'Ejemplo lección';
+  let elements = [];
+
+  switch (Number(lessonId)) {
+    case 1: // Contactos y Bobinas
+      comment = 'Ejemplo: Contacto + Bobina';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'PULS', active: false },
+        { type: 'coil', addr: '%Q0.0', label: 'LAMP', active: false }
+      ];
+      break;
+
+    case 2: // Enclavamiento Marcha/Paro
+      comment = 'Ejemplo: Marcha/Paro';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'START', active: false },
+        { type: 'NO', addr: '%Q0.0', label: 'SELLO', active: false },
+        { type: 'NC', addr: '%I0.1', label: 'STOP', active: true },
+        { type: 'coil', addr: '%Q0.0', label: 'BOMBA', active: false }
+      ];
+      break;
+
+    case 3: // TON
+      comment = 'Ejemplo: TON 3s';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'START', active: false },
+        { type: 'TON', label: 'TON1', addr: 'TON1', pt: 3000, et: 0, active: false, q: false },
+        { type: 'coil', addr: '%Q0.0', label: 'BOMBA', active: false }
+      ];
+      break;
+
+    case 4: // TOF
+      comment = 'Ejemplo: TOF 3s';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'SENSOR', active: false },
+        { type: 'TOF', label: 'TOF1', addr: 'TOF1', pt: 3000, et: 0, active: false, q: false },
+        { type: 'coil', addr: '%Q0.0', label: 'LUZ', active: false }
+      ];
+      break;
+
+    case 5: // SET / RESET
+      comment = 'Ejemplo: SET / RESET';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'START', active: false },
+        { type: 'set', addr: '%M0.0', label: 'MEM', active: false },
+        { type: 'NO', addr: '%I0.1', label: 'STOP', active: false },
+        { type: 'reset', addr: '%M0.0', label: 'MEM', active: false }
+      ];
+      break;
+
+    case 6: // CTU
+      comment = 'Ejemplo: Contador CTU';
+      elements = [
+        { type: 'CTU', label: 'CTU1', addr: 'CTU1', pv: 10, cv: 0, q: false, active: false },
+        { type: 'coil', addr: '%Q0.0', label: 'FULL', active: false }
+      ];
+      break;
+
+    case 7: // R_TRIG
+      comment = 'Ejemplo: Flanco (impulso)';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'BOTON', active: false },
+        { type: 'coil', addr: '%Q0.0', label: 'PULSE', active: false }
+      ];
+      break;
+
+    case 8: // IF / CASE
+      comment = 'Ejemplo: Modo Manual/Auto';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'AUTO', active: false },
+        { type: 'NO', addr: '%I0.1', label: 'PERMISO', active: false },
+        { type: 'coil', addr: '%Q0.0', label: 'MOTOR', active: false }
+      ];
+      break;
+
+    case 9: // TP
+      comment = 'Ejemplo: Pulso TP ~2s';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'BOTON', active: false },
+        { type: 'TON', label: 'TP1', addr: 'TP1', pt: 2000, et: 0, active: false, q: false },
+        { type: 'coil', addr: '%Q0.0', label: 'SIRENA', active: false }
+      ];
+      break;
+
+    case 10: // Comparadores
+      comment = 'Ejemplo: Límite (comparar)';
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'NIVEL_HI', active: false },
+        { type: 'coil', addr: '%Q0.0', label: 'VALV_OFF', active: false },
+        { type: 'NO', addr: '%I0.1', label: 'TEMP_HI', active: false },
+        { type: 'coil', addr: '%Q0.1', label: 'ALARMA', active: false }
+      ];
+      break;
+
+    default:
+      comment = 'Ejemplo lección ' + lessonId;
+      elements = [
+        { type: 'NO', addr: '%I0.0', label: 'IN', active: false },
+        { type: 'coil', addr: '%Q0.0', label: 'OUT', active: false }
+      ];
+  }
+
+  rungs.push({ id: id, comment: comment, elements: elements });
+  selectedRungId = id;
+  libraryViewId = null;
+  libraryViewKind = null;
+  currentTab = 'logic';
+  localStorage.setItem('plcStartTab', 'logic');
+  if (typeof ensureTonTimer === 'function') ensureTonTimer();
+  render();
+}
+
+function closeLibraryView() {
+  libraryViewId = null;
+  libraryViewKind = null;
+  renderContent();
+}
+
+function renderStudentLibrary() {
+  if (libraryViewKind === 'lesson' && libraryViewId) {
+    const item = getLessonContent(libraryViewId);
+    const done = completedLessons.indexOf(libraryViewId) >= 0;
+    return (
+      '<div class="space-y-3">' +
+        '<button onclick="closeLibraryView()" class="text-cyan-400 text-sm font-mono touch-btn">← Volver a biblioteca</button>' +
+        '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-4">' +
+          '<div class="text-[10px] font-mono text-cyan-400 mb-1">LECCIÓN</div>' +
+          '<h2 class="text-base font-bold mb-3">' + item.title + '</h2>' +
+          item.body +
+          '<div class="mt-4 grid grid-cols-1 gap-2">' +
+            '<button onclick="tryLessonInLadder(' + libraryViewId + ')" class="w-full py-2.5 rounded-xl text-xs font-bold bg-cyan-600 text-white touch-btn">⚡ Probar en Ladder</button>' +
+            '<button onclick="toggleLesson(' + libraryViewId + ')" class="w-full py-2.5 rounded-xl text-xs font-bold border touch-btn ' + (done ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300') + '">' +
+              (done ? '✓ Completada (tocar para desmarcar)' : 'Marcar como completada') +
+            '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  const lessons = [
+    { id:1, title:'Contactos y Bobinas', desc:'Elementos básicos' },
+    { id:2, title:'Enclavamiento Marcha/Paro', desc:'Patrón más usado' },
+    { id:3, title:'Temporizador TON', desc:'Retardo a la conexión' },
+    { id:4, title:'Temporizador TOF', desc:'Retardo a la desconexión' },
+    { id:5, title:'Set / Reset', desc:'Memorias biestables' },
+    { id:6, title:'Contadores CTU', desc:'Contar eventos' },
+    { id:7, title:'Flancos R_TRIG', desc:'Detectar subidas' },
+    { id:8, title:'IF y CASE en ST', desc:'Toma de decisiones' },
+    { id:9, title:'Temporizador TP (Pulso)', desc:'Pulso de duración fija' },
+    { id:10, title:'Comparadores', desc:'GT, LT, EQ y límites' }
+  ];
+  return (
+    '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 mb-3">' +
+      '<div class="flex justify-between text-xs mb-1.5"><span class="font-bold">Progreso</span><span class="text-cyan-400 font-mono">' + completedLessons.length + '/' + lessons.length + '</span></div>' +
+      '<div class="w-full h-2 bg-[#060e20] rounded-full"><div class="h-2 bg-cyan-500 rounded-full" style="width:' + ((completedLessons.length/lessons.length)*100) + '%"></div></div>' +
+    '</div>' +
+    '<div class="text-[11px] text-slate-500 mb-2">Toca una lección para ver el bloque y el ejemplo</div>' +
+    '<div class="space-y-2">' +
+      lessons.map(function(l) {
+        const done = completedLessons.indexOf(l.id) >= 0;
+        return (
+          '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-3.5 flex justify-between items-center gap-2">' +
+            '<button onclick="openLesson(' + l.id + ')" class="flex-1 text-left touch-btn">' +
+              '<div class="text-sm font-bold ' + (done?'text-slate-400':'text-slate-100') + '">' + l.title + '</div>' +
+              '<div class="text-[11px] text-slate-500">' + l.desc + '</div>' +
+            '</button>' +
+            '<button onclick="openLesson(' + l.id + ')" class="text-[11px] text-cyan-400 font-bold touch-btn whitespace-nowrap">Ver →</button>' +
+          '</div>'
+        );
+      }).join('') +
+    '</div>'
+  );
+}
+
+function getGuideContent(id) {
+  const system = preferredSystem || 'opcua';
+  const systemLabel = systemNames[system] || 'OPC UA';
+  const data = {
+    scada: {
+      title: 'PLC ↔ SCADA / HMI',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Cómo conectar el PLC con <strong>' + systemLabel + '</strong> de forma limpia y mantenible.</p>' +
+        sectionTitle('BLOQUE MENTAL PLC → SCADA') +
+        fbBlock('DATOS', [
+          { name: 'Tags PLC', hint: 'UDTs / estructuras' },
+          { name: 'Comunicación', hint: systemLabel }
+        ], [
+          { name: 'HMI', hint: 'Pantallas y comandos' },
+          { name: 'Alarmas', hint: 'Eventos claros' }
+        ], 'El SCADA no debe “inventar” lógica de proceso: consume tags bien definidos.') +
+        sectionTitle('RECOMENDACIONES ' + systemLabel.toUpperCase()) +
+        '<div class="bg-[#060e20] border border-slate-700 rounded-xl p-3 font-mono text-[11px] text-cyan-300 whitespace-pre-wrap">' +
+          getScadaGuide(system) +
+        '</div>'
+    },
+    tags: {
+      title: 'Estructura de Tags',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Si los tags están bien, el HMI, las alarmas y el mantenimiento se simplifican.</p>' +
+        sectionTitle('MODELO RECOMENDADO') +
+        fbBlock('Motor1 (UDT)', [
+          { name: 'Start', hint: 'Comando' },
+          { name: 'Stop', hint: 'Comando' },
+          { name: 'Reset', hint: 'Comando' }
+        ], [
+          { name: 'Running', hint: 'Estado' },
+          { name: 'Fault', hint: 'Alarma' },
+          { name: 'Hours', hint: 'Dato' }
+        ], 'Un motor = una estructura. No repitas %Q0.3 en el HMI.') +
+        sectionTitle('REGLAS') +
+        ladderMini([
+          '• Usa UDTs / estructuras',
+          '• Evita direcciones absolutas en HMI',
+          '• Nombres claros: Motor1.Start',
+          '• Separa: Entradas, Salidas, Memorias, Alarmas, Comandos'
+        ])
+    },
+    modernizar: {
+      title: 'Modernizar lógica antigua',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Migrar de AWL/LAD antiguo a un diseño actual sin romper planta.</p>' +
+        sectionTitle('FLUJO DE MODERNIZACIÓN') +
+        fbBlock('MIGRACIÓN', [
+          { name: 'Código viejo', hint: 'AWL / LAD absoluto' },
+          { name: 'Requisitos', hint: 'Seguridad + proceso' }
+        ], [
+          { name: 'ST estructurado', hint: 'Legible' },
+          { name: 'Tags SCADA', hint: 'Listos para HMI' }
+        ], 'No modernices todo de golpe: prioriza zonas de riesgo y alarmas.') +
+        sectionTitle('ORDEN PRÁCTICO') +
+        ladderMini([
+          '1. Pasar a Structured Text',
+          '2. Variables simbólicas',
+          '3. Separar seguridad / proceso',
+          '4. Tags preparados para SCADA',
+          '5. Documentar modos de operación'
+        ])
+    },
+    seguridad: {
+      title: 'Seguridad y comunicación',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Antes de conectar a planta: comunicación segura y red OT separada.</p>' +
+        sectionTitle('CAPAS') +
+        fbBlock('OT SEGURA', [
+          { name: 'PLC', hint: 'Servidor / tags' },
+          { name: 'Red OT', hint: 'Segmentada' }
+        ], [
+          { name: 'SCADA/HMI', hint: 'Cliente' },
+          { name: 'Usuarios', hint: 'Permisos' }
+        ], 'OPC UA con certificados suele ser el camino más sólido.') +
+        ladderMini([
+          '• Prioriza OPC UA con certificados',
+          '• Evita protocolos inseguros en producción',
+          '• Segmenta red OT',
+          '• Usuarios, permisos y logs de cambios'
+        ])
+    },
+    rendimiento: {
+      title: 'Rendimiento Scan y HMI',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Un HMI que pide demasiado puede degradar el PLC o saturar la red.</p>' +
+        sectionTitle('FLUJO DE DATOS') +
+        fbBlock('SCAN / HMI', [
+          { name: 'PLC Scan', hint: 'Ciclo de programa' },
+          { name: 'Tags', hint: 'Solo los necesarios' }
+        ], [
+          { name: 'HMI', hint: 'Suscripción / grupos' },
+          { name: 'Update', hint: 'Tiempo razonable' }
+        ], 'Menos tags críticos en ciclos muy rápidos = más estabilidad.') +
+        ladderMini([
+          '• No leer demasiados tags muy rápido',
+          '• Preferir suscripciones / notificaciones',
+          '• Agrupar datos',
+          '• Evitar polling agresivo'
+        ])
+    },
+    checklist: {
+      title: 'Checklist puesta en marcha',
+      body:
+        '<p class="text-slate-300 text-sm leading-relaxed mb-3">Revisa esto antes de conectar a planta real.</p>' +
+        sectionTitle('CHECKLIST') +
+        ladderMini([
+          '✓ Tags estructurados',
+          '✓ Comunicación probada',
+          '✓ Modos Manual / Auto / Mantenimiento',
+          '✓ Alarmas claras',
+          '✓ Seguridad configurada',
+          '✓ Documentación básica'
+        ]) +
+        '<p class="text-slate-400 text-xs">Si uno falla, no pases a producción “porque ya casi está”.</p>'
+    }
+  };
+  return data[id] || { title: 'Guía', body: '<p class="text-slate-400 text-sm">Contenido no disponible.</p>' };
+}
+
+function openGuide(id) {
+  libraryViewId = id;
+  libraryViewKind = 'guide';
+  renderContent();
+}
+
+function renderProfessionalLibrary() {
+  if (libraryViewKind === 'guide' && libraryViewId) {
+    const item = getGuideContent(libraryViewId);
+    return (
+      '<div class="space-y-3">' +
+        '<button onclick="closeLibraryView()" class="text-cyan-400 text-sm font-mono touch-btn">← Volver a biblioteca</button>' +
+        '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-4">' +
+          '<div class="text-[10px] font-mono text-cyan-400 mb-1">GUÍA PROFESIONAL</div>' +
+          '<h2 class="text-base font-bold mb-3">' + item.title + '</h2>' +
+          item.body +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  const system = preferredSystem || 'opcua';
+  const guides = [
+    { id:'scada', title:'PLC ↔ SCADA / HMI', desc:'Mejores prácticas con ' + systemNames[system] },
+    { id:'tags', title:'Estructura de Tags', desc:'Organizar variables para SCADA' },
+    { id:'modernizar', title:'Modernizar lógica antigua', desc:'De AWL/LAD a ST' },
+    { id:'seguridad', title:'Seguridad y comunicación', desc:'Recomendaciones OT' },
+    { id:'rendimiento', title:'Rendimiento Scan y HMI', desc:'Optimización de ciclos' },
+    { id:'checklist', title:'Checklist puesta en marcha', desc:'Antes de conectar a planta' }
+  ];
+  return (
+    '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 mb-3">' +
+      '<div class="text-xs font-bold text-cyan-400">Biblioteca Profesional</div>' +
+      '<div class="text-[11px] text-slate-400">Guías prácticas' + (preferredSystem?' · '+systemNames[preferredSystem]:'') + '</div>' +
+    '</div>' +
+    '<div class="text-[11px] text-slate-500 mb-2">Toca una guía para ver bloques y recomendaciones</div>' +
+    '<div class="space-y-2">' +
+      guides.map(function(g) {
+        return (
+          '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-3.5 flex justify-between items-center gap-2">' +
+            '<button onclick="openGuide(\'' + g.id + '\')" class="flex-1 text-left touch-btn">' +
+              '<div class="text-sm font-bold">' + g.title + '</div>' +
+              '<div class="text-[11px] text-slate-500">' + g.desc + '</div>' +
+            '</button>' +
+            '<button onclick="openGuide(\'' + g.id + '\')" class="text-[11px] text-cyan-400 font-bold touch-btn whitespace-nowrap">Ver →</button>' +
+          '</div>'
+        );
+      }).join('') +
+    '</div>'
+  );
+}
+
+function getScadaGuide(system) {
+  const g = {
+    wincc: 'Con WinCC / TIA:\n• OPC UA del S7-1500\n• Tags en UDTs\n• Seguridad y certificados\n• Evitar lecturas muy rápidas',
+    factorytalk: 'Con FactoryTalk:\n• EtherNet/IP o OPC UA\n• Alias y estructuras\n• Revisar Update Rates\n• FactoryTalk Linx',
+    ignition: 'Con Ignition:\n• OPC UA o MQTT+Sparkplug\n• Heredar UDTs\n• Perspective\n• Separar Tag Providers',
+    opcua: 'OPC UA genérico:\n• PLC como servidor\n• Basic256Sha256 + certificados\n• Namespaces claros\n• Estructuras tipadas'
+  };
+  return g[system] || g.opcua;
+}
+
+function showGuide(id) {
+  const system = preferredSystem || 'opcua';
+  let title = '', content = '';
+  if (id==='scada') { title='PLC ↔ SCADA'; content=getScadaGuide(system); }
+  else if (id==='tags') { title='Estructura de Tags'; content='Usa UDTs.\nEvita direcciones absolutas.\nNombra claro (Motor1.Start...).\nSepara Entradas, Salidas, Memorias, Alarmas.'; }
+  else if (id==='modernizar') { title='Modernizar'; content='1. Pasar a ST\n2. Variables simbólicas\n3. Separar seguridad/proceso\n4. Tags para SCADA\n5. Documentar modos'; }
+  else if (id==='seguridad') { title='Seguridad'; content='OPC UA con certificados.\nEvitar protocolos inseguros.\nSegmentar red OT.\nUsuarios y permisos.\nLogs de cambios.'; }
+  else if (id==='rendimiento') { title='Rendimiento'; content='No leer demasiados tags muy rápido.\nUsar suscripciones.\nAgrupar datos.\nEvitar polling agresivo.'; }
+  else if (id==='checklist') { title='Checklist'; content='✓ Tags estructurados\n✓ Comunicación probada\n✓ Modos Manual/Auto\n✓ Alarmas claras\n✓ Seguridad configurada\n✓ Documentación básica'; }
+  alert(title + '\n\n' + content);
+}
+
+function toggleLesson(id) {
+  if (completedLessons.indexOf(id) >= 0) completedLessons = completedLessons.filter(function(x){ return x !== id; });
+  else completedLessons.push(id);
+  localStorage.setItem('plcLessons', JSON.stringify(completedLessons));
+  renderContent();
+}
+
+// ----- PROYECTOS -----
+function renderProjects() {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem('plcLabProjects') || '[]'); } catch(e) {}
+
+  return (
+    '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-4 space-y-3">' +
+      '<div class="text-xs font-bold text-white">📁 Proyectos</div>' +
+      '<button onclick="startNewProject()" class="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-sm py-3.5 rounded-xl touch-btn">+ Nuevo proyecto</button>' +
+      '<div class="text-[10px] text-slate-500 font-mono text-center">Crea un proyecto limpio y ve al editor Ladder</div>' +
+    '</div>' +
+    '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 space-y-3">' +
+      '<div class="text-xs font-bold">💾 Guardar proyecto actual</div>' +
+      '<div class="flex gap-2">' +
+        '<input id="projectNameInput" class="flex-1 bg-[#060e20] border border-slate-700 text-xs px-3 py-2.5 rounded-xl outline-none focus:border-cyan-500 font-mono" placeholder="Nombre del proyecto"/>' +
+        '<button onclick="saveCurrentProject()" class="bg-cyan-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl touch-btn">Guardar</button>' +
+      '</div>' +
+      '<div class="text-[10px] text-slate-500 font-mono">' + rungs.length + ' rungs + estado del proceso</div>' +
+    '</div>' +
+    '<div class="bg-[#0b1326] border border-slate-800 rounded-xl p-3 space-y-2">' +
+      '<div class="flex justify-between text-xs border-b border-slate-800 pb-2">' +
+        '<span class="font-bold">Guardados</span>' +
+        '<span class="text-cyan-400 font-mono">' + saved.length + '</span>' +
+      '</div>' +
+      (saved.length === 0
+        ? '<div class="text-center py-8 text-slate-500 text-sm">No hay proyectos todavía</div>'
+        : saved.map(function(p) {
+            return (
+              '<div class="bg-[#060e20] border border-slate-800 rounded-xl p-3 flex justify-between items-center gap-2">' +
+                '<div class="min-w-0 flex-1">' +
+                  '<div class="text-sm font-bold truncate">' + p.name + '</div>' +
+                  '<div class="text-[10px] text-slate-500 font-mono">' + p.rungsCount + ' rungs · ' + new Date(p.date).toLocaleDateString('es-ES') + '</div>' +
+                '</div>' +
+                '<div class="flex gap-1.5">' +
+                  '<button onclick="loadProject(\'' + p.id + '\')" class="text-[11px] bg-cyan-600/30 text-cyan-300 px-2.5 py-1.5 rounded-lg border border-cyan-500/40 touch-btn">Cargar</button>' +
+                  '<button onclick="deleteProject(\'' + p.id + '\')" class="text-[11px] bg-rose-950 text-rose-300 px-2.5 py-1.5 rounded-lg border border-rose-800 touch-btn">✕</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }).join('')) +
+    '</div>'
+  );
+}
+
+function startNewProject() {
+  if (!confirm('¿Crear un proyecto nuevo?\nSe reiniciará el Ladder actual (no se borra lo ya guardado).')) return;
+
+  rungs = [
+    { id: 1, comment: 'Marcha/Paro', elements: [
+      { type: 'NO', addr: '%I0.0', label: 'START', active: false },
+      { type: 'NC', addr: '%I0.1', label: 'STOP', active: true },
+      { type: 'coil', addr: '%Q0.0', label: 'BOMBA', active: false }
+    ]}
+  ];
+  selectedRungId = 1;
+  nextRungId = 2;
+
+  processState.start = false;
+  processState.stop = true;
+  processState.sensor = false;
+  processState.levelLow = true;
+  processState.pump = false;
+  processState.belt = false;
+  processState.alarm = false;
+
+  currentTab = 'logic';
+  localStorage.setItem('plcStartTab', 'logic');
+  render();
+}
+
+function saveCurrentProject() {
+  const input = document.getElementById('projectNameInput');
+  const name = (input && input.value || '').trim();
+  if (!name) return alert('Escribe un nombre');
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem('plcLabProjects') || '[]'); } catch(e) {}
+  saved.unshift({
+    id: String(Date.now()),
+    name: name,
+    date: new Date().toISOString(),
+    rungsCount: rungs.length,
+    data: {
+      rungs: JSON.parse(JSON.stringify(rungs)),
+      selectedRungId: selectedRungId,
+      process: JSON.parse(JSON.stringify(processState)),
+      nextRungId: nextRungId
+    }
+  });
+  localStorage.setItem('plcLabProjects', JSON.stringify(saved));
+  if (input) input.value = '';
+  alert('Proyecto guardado: ' + name);
+  renderContent();
+}
+
+function loadProject(id) {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem('plcLabProjects') || '[]'); } catch(e) {}
+  const p = saved.find(function(x){ return x.id === id; });
+  if (!p || !p.data) return alert('No se pudo cargar');
+  rungs = p.data.rungs || [];
+  selectedRungId = p.data.selectedRungId || (rungs[0] && rungs[0].id) || 1;
+  nextRungId = p.data.nextRungId || rungs.length + 1;
+  if (p.data.process) {
+    Object.keys(p.data.process).forEach(function(k){ processState[k] = p.data.process[k]; });
+  }
+  alert('Proyecto cargado: ' + p.name);
+  currentTab = 'logic';
+  localStorage.setItem('plcStartTab', 'logic');
+  render();
+}
+
+function deleteProject(id) {
+  if (!confirm('¿Borrar este proyecto?')) return;
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem('plcLabProjects') || '[]'); } catch(e) {}
+  saved = saved.filter(function(p){ return p.id !== id; });
+  localStorage.setItem('plcLabProjects', JSON.stringify(saved));
+  renderContent();
+}
+
+// ================== ONBOARDING ==================
+let onbStep = 0, onbProfile = null, onbSystem = null, onbStartTab = null;
+
+function renderOnboarding() {
+  if (onbStep === 0) {
+    return (
+      '<div class="flex-1 flex flex-col items-center justify-center p-6 text-center min-h-screen">' +
+        '<div class="w-20 h-20 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 text-3xl mb-6">⚡</div>' +
+        '<h1 class="text-2xl font-black mb-2">PLC Lab Studio</h1>' +
+        '<p class="text-sm text-slate-400 mb-8 max-w-xs">Programación IEC 61131-3, simulación, IA y aprendizaje.</p>' +
+        '<button onclick="onbStep=1; render()" class="w-full max-w-xs bg-cyan-600 text-white font-bold py-3.5 rounded-xl touch-btn">Empezar</button>' +
+      '</div>'
+    );
+  }
+  if (onbStep === 1) {
+    return (
+      '<div class="flex-1 flex flex-col p-5 min-h-screen">' +
+        '<div class="mb-6"><div class="text-[11px] font-mono text-cyan-400 mb-1">PASO 1 DE 3</div><h2 class="text-xl font-black">¿Cómo vas a usar PLC Lab?</h2></div>' +
+        '<div class="space-y-3 flex-1">' +
+          '<div onclick="onbProfile=\'estudiante\'; render()" class="bg-[#131b2e] border rounded-xl p-4 touch-btn ' + (onbProfile==='estudiante'?'option-selected':'border-slate-700') + '"><div class="text-2xl mb-1">🎓</div><div class="text-sm font-bold">Estudiante</div></div>' +
+          '<div onclick="onbProfile=\'profesional\'; render()" class="bg-[#131b2e] border rounded-xl p-4 touch-btn ' + (onbProfile==='profesional'?'option-selected':'border-slate-700') + '"><div class="text-2xl mb-1">🧰</div><div class="text-sm font-bold">Profesional</div></div>' +
+        '</div>' +
+        '<button onclick="if(onbProfile){onbStep=onbProfile===\'profesional\'?2:3; render()}" class="w-full bg-cyan-600 text-white font-bold py-3.5 rounded-xl touch-btn ' + (!onbProfile?'opacity-40 pointer-events-none':'') + '">Continuar</button>' +
+      '</div>'
+    );
+  }
+  if (onbStep === 2) {
+    return (
+      '<div class="flex-1 flex flex-col p-5 min-h-screen">' +
+        '<div class="mb-6"><div class="text-[11px] font-mono text-cyan-400 mb-1">PASO 2 DE 3</div><h2 class="text-xl font-black">¿Qué sistema usas?</h2></div>' +
+        '<div class="space-y-2.5 flex-1">' +
+          ['wincc|Siemens WinCC','factorytalk|FactoryTalk','ignition|Ignition','opcua|OPC UA'].map(function(s){
+            const parts = s.split('|');
+            const id = parts[0], name = parts[1];
+            return '<div onclick="onbSystem=\'' + id + '\'; render()" class="bg-[#131b2e] border rounded-xl p-3.5 touch-btn ' + (onbSystem===id?'option-selected':'border-slate-700') + '"><div class="text-sm font-bold">' + name + '</div></div>';
+          }).join('') +
+        '</div>' +
+        '<div class="flex gap-2 mt-4">' +
+          '<button onclick="onbStep=1; render()" class="flex-1 bg-[#131b2e] border border-slate-700 text-slate-300 font-bold py-3 rounded-xl touch-btn">Atrás</button>' +
+          '<button onclick="if(onbSystem){onbStep=3; render()}" class="flex-1 bg-cyan-600 text-white font-bold py-3 rounded-xl touch-btn ' + (!onbSystem?'opacity-40 pointer-events-none':'') + '">Continuar</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+  const options = [
+    { id:'logic', icon:'⚡', title:'Lógica' },
+    { id:'process', icon:'🏭', title:'Proceso 2D' },
+    { id:'ai', icon:'🤖', title:'Asistente IA' },
+    { id:'library', icon:'📚', title:'Biblioteca' },
+    { id:'projects', icon:'📁', title:'Proyectos' }
+  ];
+  return (
+    '<div class="flex-1 flex flex-col p-5 min-h-screen">' +
+      '<div class="mb-5"><div class="text-[11px] font-mono text-cyan-400 mb-1">PASO 3 DE 3</div><h2 class="text-xl font-black">¿Por dónde quieres empezar?</h2></div>' +
+      '<div class="space-y-2.5 flex-1">' +
+        options.map(function(opt){
+          return (
+            '<div onclick="onbStartTab=\'' + opt.id + '\'; render()" class="bg-[#131b2e] border rounded-xl p-3.5 flex items-center gap-3 touch-btn ' + (onbStartTab===opt.id?'option-selected':'border-slate-700') + '">' +
+              '<div class="text-xl">' + opt.icon + '</div>' +
+              '<div class="text-sm font-bold flex-1">' + opt.title + '</div>' +
+              (onbStartTab===opt.id?'<div class="text-cyan-400">✓</div>':'') +
+            '</div>'
+          );
+        }).join('') +
+      '</div>' +
+      '<div class="flex gap-2 mt-4">' +
+        '<button onclick="onbStep=onbProfile===\'profesional\'?2:1; render()" class="flex-1 bg-[#131b2e] border border-slate-700 text-slate-300 font-bold py-3 rounded-xl touch-btn">Atrás</button>' +
+        '<button onclick="finishOnboarding()" class="flex-1 bg-cyan-600 text-white font-bold py-3 rounded-xl touch-btn ' + (!onbStartTab?'opacity-40 pointer-events-none':'') + '">Entrar</button>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+function finishOnboarding() {
+  if (!onbStartTab) return;
+  localStorage.setItem('plcLabOnboarded','true');
+  localStorage.setItem('plcProfile', onbProfile);
+  if (onbSystem) localStorage.setItem('plcSystem', onbSystem);
+  localStorage.setItem('plcStartTab', onbStartTab);
+  if (onbProfile === 'profesional') { currentPlan = 'profesional'; credits = Math.max(credits, 300); }
+  else { currentPlan = 'estudiante'; credits = Math.max(credits, 50); }
+  localStorage.setItem('plcPlan', currentPlan);
+  localStorage.setItem('plcCredits', String(credits));
+  hasOnboarded = true;
+  aiProfile = onbProfile;
+  preferredSystem = onbSystem;
+  currentTab = onbStartTab;
+  showProfileScreen = false;
+  showSectionScreen = false;
+  showPlansScreen = false;
+  render();
+}
+
+render();
+</script>
+</body>
+</html>
+
